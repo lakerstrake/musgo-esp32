@@ -1,0 +1,15 @@
+{
+  "name": "musgo_esp32",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "web:install": "cd web && npm install",
+    "web:build": "cd web && npm install && npm run build",
+    "worker:deploy": "npx wrangler deploy",
+    "worker:dev": "npx wrangler dev",
+    "build": "npm run web:build"
+  },
+  "devDependencies": {
+    "wrangler": "^4.99.0"
+  }
+}

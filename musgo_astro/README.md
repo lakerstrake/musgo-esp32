@@ -1,54 +1,76 @@
-Resumen rápido
+# Musgo que respira 🌿
 
-Este repositorio contiene:
-- `esp32/musgo_esp32_http.ino` : sketch que envía datos por HTTP POST a un endpoint.
-- `web/` : proyecto Astro minimal para mostrar datos en línea (cliente polling cada 1s).
-- `worker/` : Cloudflare Worker que guarda la última lectura en KV y expone `/api/data`.
+Monitor en línea de un sensor de humedad conectado a un ESP32.
 
-Pasos resumidos para visualizar online
-
-1) Crear un namespace KV en Cloudflare:
-   - Instala `wrangler` (CLI de Cloudflare):
-
-```powershell
-npm install -g wrangler
+```
+ESP32  ──POST /api/data──▶  Cloudflare Worker  ◀──GET /api/data──  Web (Astro)
+ (sensor + LED + buzzer)        (guarda lectura)                    (dashboard)
 ```
 
-   - Autentica: `wrangler login`
-   - Crear namespace:
+- `esp32/musgo_esp32_http.ino` — sketch que lee el sensor y hace POST de la humedad.
+- `worker/` — Cloudflare Worker: API REST que guarda la última lectura + histórico.
+- `web/` — dashboard Astro que muestra los datos en vivo.
+
+---
+
+## 1) Desplegar el Worker (la API)
+
+El Worker **funciona sin configurar nada de almacenamiento** (usa Cache API + memoria).
+Ya está configurado el `account_id` y el nombre `musgoesp32` en `wrangler.toml`.
 
 ```powershell
-wrangler kv:namespace create "MUSGO_DATA"
+cd musgo_astro
+npx wrangler login        # solo la primera vez
+npx wrangler deploy
 ```
 
-   - Copia el `id` que imprime y pégalo en `worker/wrangler.toml` en `YOUR_KV_NAMESPACE_ID`. Pone también `account_id`.
+Anota la URL que imprime, por ejemplo: `https://musgoesp32.<tu-subdominio>.workers.dev`
 
-2) Publicar el Worker:
+**Endpoints:**
+- `POST /api/data` — recibe `{ "humidity": 0-100, "state": 0|1|2, "device": "...", "ts": millis }`
+- `GET  /api/data` — última lectura
+- `GET  /api/history` — últimas 120 lecturas
+- `GET  /api/health` — estado del servicio
+
+### (Opcional) Almacenamiento durable con KV
+Sin KV, los datos se pierden si el Worker se reinicia. Para hacerlos persistentes:
 
 ```powershell
-cd worker
-wrangler publish
+npx wrangler kv namespace create MUSGO_DATA
 ```
 
-Anota la URL del worker (ej: https://musgo-worker.yourdomain.workers.dev)
+Copia el `id`, descomenta el bloque `[[kv_namespaces]]` en `wrangler.toml`, pega el id y vuelve a desplegar.
 
-3) Actualizar el sketch ESP32:
-   - Edita `esp32/musgo_esp32_http.ino` y cambia `serverUrl` por `https://.../api/data` (la URL del worker)
-   - Subir el sketch al ESP32 (Arduino IDE / PlatformIO). La red `UNAL` es abierta, no requiere contraseña.
+---
 
-4) Desplegar la web Astro en Cloudflare Pages (opcional):
-   - Inicializa el repo en GitHub y sube `web/` y `worker/`.
-   - En Cloudflare Pages, crea un nuevo proyecto, conecta tu repo y usa `npm run build` como comando de build y `dist` como carpeta de publicación.
-   - Define una variable de entorno `PUBLIC_API_URL` con la URL del Worker (ej: `https://musgo-worker.../api/data`).
+## 2) Configurar el ESP32
 
-5) Flujo de datos:
-   - El ESP32 hace POST de JSON a `/api/data` cada ~2s.
-   - El Worker guarda la lectura en KV.
-   - La web (Astro) hace GET a `/api/data` cada 1s para mostrar la última lectura.
+En `esp32/musgo_esp32_http.ino`:
+- `serverUrl` → la URL de tu Worker + `/api/data`
+  (ej: `https://musgoesp32.<tu-subdominio>.workers.dev/api/data`)
+- `ssid` → tu red WiFi (la red `UNAL` es abierta, sin contraseña).
 
-Notas y alternativas
+Sube el sketch con Arduino IDE o PlatformIO. Ya incluye TLS (`WiFiClientSecure`) y reconexión WiFi automática.
 
-- Si no quieres usar Cloudflare KV, puedes exponer el ESP32 a Internet con ngrok/Cloudflare Tunnel y poner la URL directa en la web. Eso evita usar Workers.
-- Para baja latencia real-time usar SSE o WebSocket; aquí usamos polling por simplicidad y compatibilidad con Pages.
+---
 
-Si quieres, despliego el sitio Astro al repositorio y creo el `GitHub Actions` para publicar en Pages. ¿Lo hacemos?
+## 3) Desplegar la web (Astro) en Cloudflare Pages
+
+1. En Cloudflare Pages, crea un proyecto conectado a este repo.
+2. **Build command:** `npm run build` · **Build output:** `web/dist` · **Root directory:** `musgo_astro`
+3. Añade la variable de entorno **`PUBLIC_API_URL`** con la URL base del Worker
+   (ej: `https://musgoesp32.<tu-subdominio>.workers.dev` — sin `/api/data`).
+
+> ⚠️ No uses `npx wrangler deploy` como comando de build de **Pages**: eso es solo para el Worker.
+
+### Despliegue automático con GitHub Actions
+El repo incluye workflows en `.github/workflows/`. Añade estos secrets en GitHub:
+- Worker: `CF_API_TOKEN`
+- Pages: `CF_PAGES_API_TOKEN`, `CF_ACCOUNT_ID`, `CF_PAGES_PROJECT_NAME`
+
+---
+
+## Flujo de datos
+1. El ESP32 hace POST de la humedad cada ~2 s.
+2. El Worker guarda la última lectura y la añade al histórico.
+3. La web hace GET cada 1.5 s y dibuja humedad, estado y la mini-gráfica histórica.
